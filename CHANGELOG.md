@@ -6,7 +6,7 @@ All notable changes to rstx are listed here. The format follows [Keep a Changelo
 
 ### Added
 
-- `Document::inserted`, `Document::inserted_text` and `Document::origin` tell which files `include` directives inserted, and where in them a node came from. `Node::span` stays the directive's.
+- `Document::inserted`, `Document::inserted_text` and `Document::origin` tell which files `include` directives inserted, the line and the column at which the inserted part of each begins, and where in them a node came from. `Node::span` stays the directive's.
 
 ## [0.4.2] - 2026-12-17
 

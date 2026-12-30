@@ -520,7 +520,7 @@ impl<'s> Parser<'s, '_> {
             None => self.read_file(m, call, &path),
         };
         let text = text.map_err(|e| DirectiveError::error(e.message(&call.name, &path, true)))?;
-        let written = clip_include(&text, call)?;
+        let (written, begins) = clip_include(&text, call)?;
         let tab_width = match call.option("tab-width") {
             Some(OptValue::Int(width)) => *width,
             _ => i64::from(self.opts.tab_width),
@@ -556,6 +556,7 @@ impl<'s> Parser<'s, '_> {
             written: (written != text).then_some(written),
             path,
             text,
+            begins,
             tab_width: tab_width.unwrap_or(0),
         };
         if literal || language.is_some() {
@@ -580,8 +581,9 @@ impl<'s> Parser<'s, '_> {
     /// returns where it is in [`crate::Document`]'s texts.
     fn insert_included(&mut self, file: &Included, span: Span) -> Span {
         let written = file.written.clone();
+        let (path, text, begins) = (&file.path, &file.text, file.begins);
         self.doc
-            .insert_text(&file.path, &file.text, written, file.tab_width, span)
+            .insert_text(path, text, written, begins, file.tab_width, span)
     }
 
     /// `Include.custom_parse`: the file parsed as a document of its own
@@ -782,6 +784,8 @@ struct Included {
     text: String,
     /// The text before that, if it changed it.
     written: Option<String>,
+    /// The line and the column of the file it begins at, from 1.
+    begins: (usize, usize),
     tab_width: usize,
 }
 
@@ -794,8 +798,9 @@ fn standard_include(name: &str) -> Option<&'static str> {
 
 /// `Include.read_file`'s clipping: the lines `start-line` to `end-line`
 /// (Python slice semantics), then the text after `start-after` and before
-/// `end-before` (an empty value stands for an empty line).
-fn clip_include(text: &str, call: &Call) -> Result<String, DirectiveError> {
+/// `end-before` (an empty value stands for an empty line). With it, where in
+/// the file it begins: the line and the column, both from 1.
+fn clip_include(file: &str, call: &Call) -> Result<(String, (usize, usize)), DirectiveError> {
     let int = |name: &str| match call.option(name) {
         Some(OptValue::Int(n)) => Some(*n),
         _ => None,
@@ -805,9 +810,11 @@ fn clip_include(text: &str, call: &Call) -> Result<String, DirectiveError> {
         _ => None,
     };
     let (start_line, end_line) = (int("start-line"), int("end-line"));
-    let mut text = text.to_owned();
+    let mut text = file.to_owned();
+    // The lines the text was joined from, if it was.
+    let mut kept: Option<Vec<&str>> = None;
     if start_line.is_some_and(|n| n != 0) || end_line.is_some() {
-        let lines = crate::py::splitlines(&text);
+        let lines = crate::py::splitlines(file);
         let len = i64::try_from(lines.len()).unwrap_or(i64::MAX);
         let index = |n: Option<i64>, default: i64| {
             let n = n.unwrap_or(default);
@@ -816,7 +823,9 @@ fn clip_include(text: &str, call: &Call) -> Result<String, DirectiveError> {
         };
         let (from, to) = (index(start_line, 0), index(end_line, len));
         text = lines.get(from..to.max(from)).unwrap_or_default().join("\n");
+        kept = Some(lines.get(from..).unwrap_or_default().to_vec());
     }
+    let mut cut = 0;
     let not_found = |option: &str| {
         DirectiveError::error(format!(
             "Problem with \"{option}\" option of \"{}\" directive:\nText not found.",
@@ -826,8 +835,23 @@ fn clip_include(text: &str, call: &Call) -> Result<String, DirectiveError> {
     if let Some(start) = string("start-after") {
         let start = if start.is_empty() { "\n\n" } else { start };
         let at = text.find(start).ok_or_else(|| not_found("start-after"))?;
-        text = text.get(at + start.len()..).unwrap_or_default().to_owned();
+        cut = at + start.len();
     }
+    let before = text.get(..cut).unwrap_or_default();
+    let begins = match &kept {
+        None => cut,
+        Some(lines) => {
+            let line = lines.get(before.matches('\n').count());
+            let within = cut - before.rfind('\n').map_or(0, |i| i + 1);
+            line.map_or(file.len(), |line| {
+                line.as_ptr().addr() - file.as_ptr().addr() + within
+            })
+        }
+    };
+    let before = file.get(..begins).unwrap_or_default();
+    let last = before.rsplit('\n').next().unwrap_or_default();
+    let begins = (before.matches('\n').count() + 1, last.chars().count() + 1);
+    text.drain(..cut);
     match string("end-before") {
         Some("") => {
             if let Some(at) = text.find("\n\n").filter(|&at| at > 0) {
@@ -840,7 +864,7 @@ fn clip_include(text: &str, call: &Call) -> Result<String, DirectiveError> {
         }
         None => {}
     }
-    Ok(text)
+    Ok((text, begins))
 }
 
 /// Python's `str.expandtabs(tabsize)`.

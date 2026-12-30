@@ -372,6 +372,48 @@ fn spans_stay_in_the_source() {
     assert_eq!(directive.trim_end(), ".. include:: a.rst");
 }
 
+/// The line and the column of the file at which the inserted part begins.
+#[test]
+fn where_the_part_begins() {
+    let file: &[u8] = "zé one\r\ntwo\n\ntab\tx mark y\nlast\n".as_bytes();
+    let cases = [
+        ("", (1, 1), "zé one"),
+        ("   :start-line: 0\n", (1, 1), "zé one"),
+        ("   :start-line: 1\n", (2, 1), "two"),
+        ("   :start-line: -1\n", (5, 1), "last"),
+        ("   :end-line: 2\n", (1, 1), "zé one"),
+        ("   :start-after: zé\n", (1, 3), " one"),
+        ("   :start-after: tab\n", (4, 4), "\tx mark y"),
+        ("   :start-line: 1\n   :start-after: mark\n", (4, 11), " y"),
+        (
+            "   :start-line: 3\n   :end-line: 4\n   :start-after: mark\n   :end-before: y\n",
+            (4, 11),
+            " ",
+        ),
+        ("   :start-line: 9\n", (6, 1), ""),
+        ("   :literal:\n   :start-line: 4\n", (5, 1), "last"),
+        ("   :parser: rst\n   :start-line: 1\n", (2, 1), "two"),
+    ];
+    for (options, begins, first) in cases {
+        let doc = parse(
+            &format!(".. include:: a.rst\n{options}"),
+            &[("a.rst", file)],
+        );
+        let [part] = doc.inserted() else {
+            panic!("{options}")
+        };
+        let written = part.written.as_deref().unwrap_or(doc.inserted_text(0));
+        assert_eq!(
+            (
+                (part.line, part.column),
+                written.lines().next().unwrap_or_default()
+            ),
+            (begins, first),
+            "{options}"
+        );
+    }
+}
+
 /// What a file held before its tabs were expanded.
 #[test]
 fn the_text_as_written() {

@@ -12,7 +12,7 @@ In rstx every node that an `include` directive brings in has the directive's pla
 
 | Call | What it tells |
 |---|---|
-| `Document::inserted()` | The texts that `include` directives inserted, in the order they were read: `path`, `written` (the text before its tabs were expanded, if that changed it), `tab_width`, `parent` (the inserted text that holds the directive) and `directive` (its place there) |
+| `Document::inserted()` | The texts that `include` directives inserted, in the order they were read: `path`, `written` (the text before its tabs were expanded, if that changed it), `line` and `column` (where in the file the text begins, from 1: `start-line` and `start-after` leave out what is before it), `tab_width`, `parent` (the inserted text that holds the directive) and `directive` (its place there) |
 | `Document::inserted_text(index)` | One of these texts, as it was parsed |
 | `Document::origin(id)` | The inserted text a node came from, and the node's place in it; `None` for a node of the document itself |
 

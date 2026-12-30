@@ -502,6 +502,10 @@ pub struct Inserted {
     /// The part of the file that was inserted, as it was before its tabs were
     /// expanded; `None` if that changed nothing.
     pub written: Option<String>,
+    /// The line of the file the part begins on, from 1.
+    pub line: usize,
+    /// The character of that line it begins with, from 1.
+    pub column: usize,
     /// The width its tabs were expanded with.
     pub tab_width: usize,
     /// The inserted text, by its index, that holds the directive; `None` for
@@ -715,8 +719,16 @@ impl Document {
     /// `None` for a node of the document's own source. The node's
     /// [`Node::span`] is the directive's.
     pub fn origin(&self, id: NodeId) -> Option<(usize, Span)> {
-        let i = self.origins.binary_search_by_key(&id, |o| o.0).ok()?;
-        self.origins.get(i).map(|o| (o.1, o.2))
+        let (first, last) = (self.origins.first()?.0, self.origins.last()?.0);
+        // The ids rise, none twice: one is no further from either end than its
+        // number is.
+        let before = id.index().checked_sub(first.index())?;
+        let after = last.index().checked_sub(id.index())?;
+        let len = self.origins.len();
+        let from = len.saturating_sub(after + 1);
+        let near = self.origins.get(from..len.min(before + 1))?;
+        let i = near.binary_search_by_key(&id, |o| o.0).ok()?;
+        near.get(i).map(|o| (o.1, o.2))
     }
 
     /// Notes `text`, which the directive at `directive` inserts from `path`,
@@ -726,6 +738,7 @@ impl Document {
         path: &str,
         text: &str,
         written: Option<String>,
+        (line, column): (usize, usize),
         tab_width: usize,
         directive: Span,
     ) -> Span {
@@ -737,6 +750,8 @@ impl Document {
         self.inserted.push(Inserted {
             path: path.to_owned(),
             written,
+            line,
+            column,
             tab_width,
             parent: self.inserted_at(directive.start),
             directive,
