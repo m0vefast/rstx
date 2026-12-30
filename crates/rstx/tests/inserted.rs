@@ -372,6 +372,76 @@ fn spans_stay_in_the_source() {
     assert_eq!(directive.trim_end(), ".. include:: a.rst");
 }
 
+/// In a cell of a table others' words stand between a directive's lines.
+#[test]
+fn the_lines_of_a_directive() {
+    let table = "\
++------------------+-------+
+| .. image:: p.png | other |
+|    :alt: pic     | words |
+|                  | more  |
++------------------+-------+
+";
+    let one_line = "\
++------------------+-------+
+| .. image:: p.png | other |
+|                  | words |
++------------------+-------+
+";
+    let missing = table.replace("image:: p.png", "include:: non");
+    let two = [".. image:: p.png", "   :alt: pic"];
+    let cases = [
+        (
+            table,
+            &two[..],
+            ".. image:: p.png | other |\n|    :alt: pic",
+        ),
+        (one_line, &[], ".. image:: p.png"),
+        (
+            &missing,
+            &[".. include:: non", "   :alt: pic"],
+            ".. include:: non | other |\n|    :alt: pic",
+        ),
+        (
+            ".. image:: p.png\n   :alt: pic\n",
+            &[],
+            ".. image:: p.png\n   :alt: pic",
+        ),
+    ];
+    for (source, lines, all) in cases {
+        for in_a_file in [false, true] {
+            let main = if in_a_file {
+                ".. include:: a.rst\n"
+            } else {
+                source
+            };
+            let doc = parse(main, &[("a.rst", source.as_bytes())]);
+            let start = source.find("..").unwrap();
+            let told: Vec<&str> = doc
+                .directive_lines(in_a_file.then_some(0), start)
+                .iter()
+                .map(|line| &source[line.start..line.end])
+                .collect();
+            assert_eq!(told, lines, "{main}{source}");
+            let place = |id: NodeId| match doc.origin(id) {
+                Some((_, span)) => span,
+                None => doc.get(id).unwrap().span(),
+            };
+            let ends: Vec<&str> = (0..u32::try_from(doc.len()).unwrap())
+                .map(NodeId::from_u32)
+                .filter(|&id| {
+                    matches!(
+                        doc.get(id).unwrap().kind(),
+                        NodeKind::Image | NodeKind::LiteralBlock
+                    )
+                })
+                .map(|id| source[place(id).start..place(id).end].trim_end())
+                .collect();
+            assert_eq!(ends, [all], "{main}{source}");
+        }
+    }
+}
+
 /// The line and the column of the file at which the inserted part begins.
 #[test]
 fn where_the_part_begins() {

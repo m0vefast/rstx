@@ -15,12 +15,13 @@ In rstx every node that an `include` directive brings in has the directive's pla
 | `Document::inserted()` | The texts that `include` directives inserted, in the order they were read: `path`, `written` (the text before its tabs were expanded, if that changed it), `line` and `column` (where in the file the text begins, from 1: `start-line` and `start-after` leave out what is before it), `tab_width`, `parent` (the inserted text that holds the directive) and `directive` (its place there) |
 | `Document::inserted_text(index)` | One of these texts, as it was parsed |
 | `Document::origin(id)` | The inserted text a node came from, and the node's place in it; `None` for a node of the document itself |
+| `Document::directive_lines(text, start)` | Where each line is written of a directive between whose lines something else stands (the other cells of a table); empty for any other directive |
 
-`Node::span()`, `Document::source()`, the tree and the messages are as before.
+`Document::source()`, the tree and the messages are as before, and so is `Node::span()`, but for one thing: what ends with the blank lines of a table cell ends before them, not in the next cell.
 
 How it works: while a document is parsed, each inserted text stands after the source in one string (`Document::text`), and spans point into it. `Document::settle_origins` then notes those places apart and puts the spans back on the directive.
 
-Changed files, all in `crates/rstx-core/src`: `tree.rs`, `lines.rs`, `lib.rs`, `inline/mod.rs`, `block/tables.rs`, `block/directives/tables.rs`, `block/directives/misc.rs`. Added: `crates/rstx/tests/inserted.rs`, this file, and an entry in `CHANGELOG.md`.
+Changed files, all in `crates/rstx-core/src`: `tree.rs`, `lines.rs`, `lib.rs`, `inline/mod.rs`, `block/tables.rs`, `block/directives/mod.rs`, `block/directives/tables.rs`, `block/directives/misc.rs`. Added: `crates/rstx/tests/inserted.rs`, this file, and an entry in `CHANGELOG.md`.
 
 ## Taking a new release
 

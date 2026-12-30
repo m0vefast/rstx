@@ -527,6 +527,9 @@ pub struct Document {
     /// The nodes that came from an inserted text, sorted: the index of that
     /// text and the span in it.
     origins: Vec<(NodeId, usize, Span)>,
+    /// The lines of the directives between whose lines something else is
+    /// written, by the inserted text and the byte of it each starts at.
+    directive_lines: BTreeMap<(Option<usize>, usize), Vec<Span>>,
     nodes: Vec<Node>,
     line_starts: Vec<usize>,
     diagnostics: Vec<Diagnostic>,
@@ -649,6 +652,7 @@ impl Document {
             source,
             inserted: Vec::new(),
             origins: Vec::new(),
+            directive_lines: BTreeMap::new(),
             nodes: vec![root],
             line_starts,
             diagnostics: Vec::new(),
@@ -729,6 +733,30 @@ impl Document {
         let near = self.origins.get(from..len.min(before + 1))?;
         let i = near.binary_search_by_key(&id, |o| o.0).ok()?;
         near.get(i).map(|o| (o.1, o.2))
+    }
+
+    /// Where each line is written of the directive that starts at byte `start`
+    /// of an inserted text (its index in [`Document::inserted`]) or, for
+    /// `None`, of the source, if something else is written between them: the
+    /// other cells of a table. The span of the directive holds that too. Empty
+    /// if nothing is.
+    pub fn directive_lines(&self, text: Option<usize>, start: usize) -> &[Span] {
+        self.directive_lines
+            .get(&(text, start))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Notes the `lines` of a directive for [`Document::directive_lines`].
+    pub(crate) fn note_directive_lines(&mut self, mut lines: Vec<Span>) {
+        while lines.pop_if(|line| line.start == line.end).is_some() {}
+        let Some(first) = lines.first() else { return };
+        let mut between = lines
+            .iter()
+            .zip(lines.iter().skip(1))
+            .filter_map(|(line, next)| self.source.get(line.end..next.start));
+        if between.any(|text| !text.trim().is_empty()) {
+            self.directive_lines.insert((None, first.start), lines);
+        }
     }
 
     /// Notes `text`, which the directive at `directive` inserts from `path`,
@@ -829,6 +857,14 @@ impl Document {
         for i in &mut self.inserted {
             let base = i.parent.and_then(|p| bases.get(p)).copied().unwrap_or(0);
             i.directive = Span::new(i.directive.start - base, i.directive.end - base);
+        }
+        for ((_, start), mut lines) in std::mem::take(&mut self.directive_lines) {
+            let text = self.inserted_at(start);
+            let base = text.and_then(|i| bases.get(i)).copied().unwrap_or(0);
+            for line in &mut lines {
+                *line = Span::new(line.start - base, line.end - base);
+            }
+            self.directive_lines.insert((text, start - base), lines);
         }
     }
 

@@ -7,6 +7,11 @@ All notable changes to rstx are listed here. The format follows [Keep a Changelo
 ### Added
 
 - `Document::inserted`, `Document::inserted_text` and `Document::origin` tell which files `include` directives inserted, the line and the column at which the inserted part of each begins, and where in them a node came from. `Node::span` stays the directive's.
+- `Document::directive_lines` tells where each line of a directive in a table cell is written.
+
+### Fixed
+
+- The span of what ends with the blank lines of a table cell no longer reaches into the next cell.
 
 ## [0.4.2] - 2026-12-17
 

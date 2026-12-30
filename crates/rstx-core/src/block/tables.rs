@@ -511,6 +511,11 @@ impl<'s> Parser<'s, '_> {
                 // (padded) or its whitespace was normalised.
                 let columns = start.saturating_sub(orig.start)..end.saturating_sub(orig.start);
                 let text = orig.text.part(columns).filter(|text| **text == *l.text);
+                // What ends with a blank line does not reach into the next cell.
+                let (start, end) = match lines.last() {
+                    Some(last) if l.text.is_empty() => (last.end, last.end),
+                    _ => (start, end),
+                };
                 lines.push(Line {
                     text: text.unwrap_or_else(|| l.text.clone().into()),
                     start,

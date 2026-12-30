@@ -530,6 +530,9 @@ impl<'s> Parser<'s, '_> {
         let source = self.lines(m.input).get(initial..last).unwrap_or_default();
         let block_text = join_lines(source);
         let span = lines_span(source);
+        let lines = source.iter().map(|line| Span::new(line.start, line.end));
+        let lines = lines.collect();
+        self.doc.note_directive_lines(lines);
         let presets: Vec<(OptName, OptValue)> = substitution
             .iter()
             .map(|name| (Cow::Borrowed("alt"), OptValue::Str(name.clone())))
