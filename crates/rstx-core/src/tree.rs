@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! The document tree: an arena of nodes addressed by [`NodeId`].
 //!
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::diagnostics::{Diagnostic, Level};
 use crate::languages::Language;
+use crate::lines::Line;
 use crate::names::Registry;
 use crate::pending::Pending;
 
@@ -487,12 +489,40 @@ struct LineSource {
     source: Option<String>,
     /// The directive that inserted the lines.
     span: Span,
+    /// Where each of the lines is in [`Document::text`], if they are there.
+    lines: Vec<Span>,
+}
+
+/// The text an `include` directive inserted from a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Inserted {
+    /// The path the file was read at.
+    pub path: String,
+    /// The part of the file that was inserted, as it was before its tabs were
+    /// expanded; `None` if that changed nothing.
+    pub written: Option<String>,
+    /// The width its tabs were expanded with.
+    pub tab_width: usize,
+    /// The inserted text, by its index, that holds the directive; `None` for
+    /// the document's source.
+    pub parent: Option<usize>,
+    /// The directive, in that text.
+    pub directive: Span,
+    /// Where the text is in [`Document::text`].
+    text: Span,
 }
 
 /// A parsed document: the source, the node arena and the diagnostics.
 #[derive(Debug, Clone)]
 pub struct Document {
+    /// The source, and after it each inserted text.
     source: String,
+    source_len: usize,
+    inserted: Vec<Inserted>,
+    /// The nodes that came from an inserted text, sorted: the index of that
+    /// text and the span in it.
+    origins: Vec<(NodeId, usize, Span)>,
     nodes: Vec<Node>,
     line_starts: Vec<usize>,
     diagnostics: Vec<Diagnostic>,
@@ -611,7 +641,10 @@ impl Document {
             }],
         };
         Document {
+            source_len: source.len(),
             source,
+            inserted: Vec::new(),
+            origins: Vec::new(),
             nodes: vec![root],
             line_starts,
             diagnostics: Vec::new(),
@@ -654,7 +687,134 @@ impl Document {
 
     /// The full source text the document was parsed from.
     pub fn source(&self) -> &str {
+        self.source.get(..self.source_len).unwrap_or_default()
+    }
+
+    /// The source and the inserted texts, which spans point into until
+    /// [`Document::settle_origins`].
+    pub(crate) fn text(&self) -> &str {
         &self.source
+    }
+
+    /// The texts `include` directives inserted, in the order they were read.
+    pub fn inserted(&self) -> &[Inserted] {
+        &self.inserted
+    }
+
+    /// The text of entry `index` of [`Document::inserted`], as it was parsed:
+    /// its tabs expanded, its vertical tabs and form feeds spaces.
+    pub fn inserted_text(&self, index: usize) -> &str {
+        self.inserted
+            .get(index)
+            .and_then(|i| self.source.get(i.text.start..i.text.end))
+            .unwrap_or_default()
+    }
+
+    /// The inserted text (its index in [`Document::inserted`]) that a node
+    /// came from, and where the node is in [`Document::inserted_text`];
+    /// `None` for a node of the document's own source. The node's
+    /// [`Node::span`] is the directive's.
+    pub fn origin(&self, id: NodeId) -> Option<(usize, Span)> {
+        let i = self.origins.binary_search_by_key(&id, |o| o.0).ok()?;
+        self.origins.get(i).map(|o| (o.1, o.2))
+    }
+
+    /// Notes `text`, which the directive at `directive` inserts from `path`,
+    /// and returns where it is in [`Document::text`].
+    pub(crate) fn insert_text(
+        &mut self,
+        path: &str,
+        text: &str,
+        written: Option<String>,
+        tab_width: usize,
+        directive: Span,
+    ) -> Span {
+        // The end of a text is not the start of the next one.
+        self.source.push('\n');
+        let start = self.source.len();
+        self.source.push_str(text);
+        let text = Span::new(start, self.source.len());
+        self.inserted.push(Inserted {
+            path: path.to_owned(),
+            written,
+            tab_width,
+            parent: self.inserted_at(directive.start),
+            directive,
+            text,
+        });
+        text
+    }
+
+    /// The inserted text that holds `offset`.
+    fn inserted_at(&self, offset: usize) -> Option<usize> {
+        self.inserted
+            .partition_point(|i| i.text.start <= offset)
+            .checked_sub(1)
+    }
+
+    /// `span` in the text its start is in: an end in a text inserted there is
+    /// the end of the directive, one in any other text the end of this one.
+    fn within(&self, span: Span) -> (Option<usize>, Span) {
+        let own = self.inserted_at(span.start);
+        let mut end = span.end;
+        while self.inserted_at(end) != own {
+            if let Some(i) = self.inserted_at(end).and_then(|i| self.inserted.get(i)) {
+                end = i.directive.end;
+            } else {
+                let text = own.and_then(|i| self.inserted.get(i));
+                end = text.map_or(self.source_len, |i| i.text.end);
+                break;
+            }
+        }
+        (own, Span::new(span.start, end))
+    }
+
+    /// `span` in the source: at the outermost directive that inserted it.
+    fn in_source(&self, mut span: Span) -> Span {
+        while let Some(i) = self
+            .inserted_at(span.start)
+            .and_then(|i| self.inserted.get(i))
+        {
+            span.start = i.directive.start;
+        }
+        while let Some(i) = self
+            .inserted_at(span.end)
+            .and_then(|i| self.inserted.get(i))
+        {
+            span.end = i.directive.end;
+        }
+        span
+    }
+
+    /// Once all is parsed: every span points into the source, and what came
+    /// from an inserted text has its place there in `origins`.
+    pub(crate) fn settle_origins(&mut self) {
+        if self.inserted.is_empty() {
+            return;
+        }
+        let mut nodes = std::mem::take(&mut self.nodes);
+        for (id, node) in (0u32..).map(NodeId::from_u32).zip(&mut nodes) {
+            if node.span.end <= self.source_len {
+                continue;
+            }
+            if let (Some(i), span) = self.within(node.span) {
+                let base = self.inserted.get(i).map_or(0, |i| i.text.start);
+                let span = Span::new(span.start - base, span.end - base);
+                self.origins.push((id, i, span));
+            }
+            node.span = self.in_source(node.span);
+        }
+        self.nodes = nodes;
+        let mut diagnostics = std::mem::take(&mut self.diagnostics);
+        for d in &mut diagnostics {
+            d.span = self.in_source(d.span);
+        }
+        self.diagnostics = diagnostics;
+        let bases: Vec<usize> = self.inserted.iter().map(|i| i.text.start).collect();
+        for i in &mut self.inserted {
+            let base = i.parent.and_then(|p| bases.get(p)).copied().unwrap_or(0);
+            i.directive = Span::new(i.directive.start - base, i.directive.end - base);
+        }
     }
 
     /// The name of the source (docutils' `source_path`, `<string>` by
@@ -1224,6 +1384,7 @@ impl Document {
             node.span = span(node.span);
         }
         self.line_starts = line_starts(&source);
+        self.source_len = source.len();
         self.source = source;
         let diagnostics = std::mem::take(&mut self.diagnostics);
         self.diagnostics = diagnostics
@@ -1527,7 +1688,15 @@ impl Document {
             line,
             source: Some(source),
             span,
+            lines: Vec::new(),
         });
+    }
+
+    /// Says where the lines registered last are in [`Document::text`].
+    pub(crate) fn place_line_source(&mut self, lines: &[Line<'_>]) {
+        if let Some(source) = self.line_sources.last_mut() {
+            source.lines = lines.iter().map(|l| Span::new(l.start, l.end)).collect();
+        }
     }
 
     /// Reserves `count` internal line offsets, followed by a gap, and
@@ -1556,6 +1725,7 @@ impl Document {
             line,
             source,
             span,
+            lines: Vec::new(),
         });
         first + 1
     }
@@ -1596,7 +1766,10 @@ impl Document {
     /// The span of the directive that inserted internal line number `line`,
     /// if it is an inserted line.
     pub(crate) fn inserted_line_span(&self, line: usize) -> Option<Span> {
-        self.line_source(line).map(|s| s.span)
+        self.line_source(line).map(|s| {
+            let own = line.saturating_sub(1).checked_sub(s.first);
+            own.and_then(|i| s.lines.get(i)).copied().unwrap_or(s.span)
+        })
     }
 
     /// The value of list attribute `name` (empty if unset).

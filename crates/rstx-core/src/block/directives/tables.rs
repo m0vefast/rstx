@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Table directives (docutils' `directives/tables.py`): `table`, whose
 //! content is a grid or simple table, `csv-table`, whose content is
 //! comma-separated values, and `list-table`, whose content is a two-level
 //! bullet list.
-
-use crate::lines::LineText;
 
 use super::{CLASS, Call, Conv, NAME, OptValue, Run, Spec};
 use crate::block::explicit::After;
@@ -263,11 +262,11 @@ impl<'s> Parser<'s, '_> {
         let lines = (call.option("file").is_none() && call.option("url").is_none()).then(|| {
             self.lines(call.content)
                 .iter()
-                .map(|l| (l.start, l.end, matches!(l.text, LineText::Source(_))))
+                .map(|l| (l.start, l.end, l.text.is_exact()))
                 .collect()
         });
         // The header cells are looked for after the option's name.
-        let source = self.doc.source();
+        let source = self.doc.text();
         let header = call.option("header").and_then(|_| {
             let options = source.get(call.span.start..call.span.end)?;
             options.find(":header:").map(|i| call.span.start + i)
@@ -390,7 +389,7 @@ impl<'s> Parser<'s, '_> {
                         .into_iter()
                         .enumerate()
                         .map(|(i, text)| {
-                            let (start, end) = source.range(self.doc.source(), &cell, i, text);
+                            let (start, end) = source.range(self.doc.text(), &cell, i, text);
                             Line {
                                 text: text.to_owned().into(),
                                 start,

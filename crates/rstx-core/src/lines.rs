@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Splitting the source into lines, exactly like docutils' `string2lines`
 //! with `convert_whitespace=True`:
@@ -13,7 +14,7 @@
 //! report precise spans.
 
 use std::fmt;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 
 /// One normalised line.
@@ -42,14 +43,38 @@ impl<'a> Line<'a> {
         let cut = char_offset(&self.text, n);
         let text = self.text.skip(cut);
         let start = match self.text {
-            LineText::Source(_) => (self.start + cut).min(self.end),
-            LineText::Made { .. } => self.start,
+            _ if self.text.is_exact() => (self.start + cut).min(self.end),
+            _ => self.start,
         };
         Line {
             text,
             start,
             end: self.end,
             offset: self.offset,
+        }
+    }
+
+    /// The line of `inserted` (an exact text), which a directive inserted at
+    /// `base`, as line `offset`.
+    pub(crate) fn inserted_at(
+        self,
+        base: usize,
+        offset: usize,
+        inserted: &Rc<MadeText>,
+    ) -> Line<'static> {
+        let text = match self.text {
+            LineText::Source(_) => LineText::Made {
+                text: Rc::clone(inserted),
+                start: self.start,
+                end: self.end,
+            },
+            LineText::Made { text, start, end } => LineText::Made { text, start, end },
+        };
+        Line {
+            text,
+            start: base + self.start,
+            end: base + self.end,
+            offset,
         }
     }
 }
@@ -61,13 +86,46 @@ pub(crate) enum LineText<'a> {
     Source(&'a str),
     /// Bytes `start..end` of `text`.
     Made {
-        text: Rc<str>,
+        text: Rc<MadeText>,
         start: usize,
         end: usize,
     },
 }
 
+/// Text that is not a slice of the source.
+pub(crate) struct MadeText {
+    text: String,
+    /// Whether each byte of a line of it stands at the line's range.
+    exact: bool,
+}
+
+impl MadeText {
+    pub(crate) fn new(text: String, exact: bool) -> Rc<MadeText> {
+        Rc::new(MadeText { text, exact })
+    }
+}
+
 impl LineText<'_> {
+    /// Whether each byte of the text stands at the line's range.
+    pub(crate) fn is_exact(&self) -> bool {
+        match self {
+            LineText::Source(_) => true,
+            LineText::Made { text, .. } => text.exact,
+        }
+    }
+
+    /// Bytes `range` of a text that [is exact](LineText::is_exact).
+    pub(crate) fn part(&self, range: Range<usize>) -> Option<Self> {
+        match self {
+            LineText::Source(s) => s.get(range).map(LineText::Source),
+            LineText::Made { text, start, end } => text.exact.then(|| LineText::Made {
+                text: Rc::clone(text),
+                start: (start + range.start).min(*end),
+                end: (start + range.end).min(*end),
+            }),
+        }
+    }
+
     /// The text from byte `cut` (a character boundary) on.
     fn skip(&self, cut: usize) -> Self {
         match self {
@@ -92,7 +150,7 @@ impl Deref for LineText<'_> {
     fn deref(&self) -> &str {
         match self {
             LineText::Source(s) => s,
-            LineText::Made { text, start, end } => text.get(*start..*end).unwrap_or_default(),
+            LineText::Made { text, start, end } => text.text.get(*start..*end).unwrap_or_default(),
         }
     }
 }
@@ -107,7 +165,7 @@ impl From<String> for LineText<'_> {
     fn from(text: String) -> Self {
         let end = text.len();
         LineText::Made {
-            text: Rc::from(text),
+            text: MadeText::new(text, false),
             start: 0,
             end,
         }
@@ -437,7 +495,7 @@ pub(crate) fn split_lines(src: &str, start: usize, tab_width: u32) -> Vec<Line<'
         start = next;
     }
     if !ranges.is_empty() {
-        let made: Rc<str> = Rc::from(made);
+        let made = MadeText::new(made, false);
         for (i, start, end) in ranges {
             if let Some(line) = lines.get_mut(i) {
                 line.text = LineText::Made {

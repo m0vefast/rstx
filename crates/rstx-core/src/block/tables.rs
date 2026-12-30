@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Grid and simple tables: docutils' `Body.grid_table_top`,
 //! `simple_table_top`, `table`, `isolate_*_table`, `malformed_table` and
 //! `build_table`.
-
-use crate::lines::LineText;
 
 use super::explicit::{After, Ctx};
 use super::tableparser::{self, PAD, Row, TableData};
@@ -97,7 +96,7 @@ impl ColumnMap {
     /// The map of `chars`, which is the text of `line` padded with
     /// [`PAD`]s and stripped of whitespace at the start or not.
     fn new(line: &Line<'_>, chars: &[char]) -> Self {
-        if matches!(line.text, LineText::Made { .. }) {
+        if !line.text.is_exact() {
             return ColumnMap::Unknown;
         }
         let leading = line.text.chars().take_while(|&c| py_isspace(c)).count();
@@ -510,13 +509,8 @@ impl<'s> Parser<'s, '_> {
                     .range(orig, l.columns);
                 // The text is the source's unless it had wide characters
                 // (padded) or its whitespace was normalised.
-                let text = match &orig.text {
-                    LineText::Source(s) => s
-                        .get(start.saturating_sub(orig.start)..end.saturating_sub(orig.start))
-                        .filter(|s| *s == l.text)
-                        .map(LineText::Source),
-                    LineText::Made { .. } => None,
-                };
+                let columns = start.saturating_sub(orig.start)..end.saturating_sub(orig.start);
+                let text = orig.text.part(columns).filter(|text| **text == *l.text);
                 lines.push(Line {
                     text: text.unwrap_or_else(|| l.text.clone().into()),
                     start,

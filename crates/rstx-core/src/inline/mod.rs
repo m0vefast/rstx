@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Inline markup parser: a port of docutils' `Inliner`.
 //!
@@ -113,14 +114,14 @@ pub(crate) fn parse(
 ) -> Vec<NodeId> {
     let span = source.block;
     let buffer = std::mem::take(&mut ctx.map_buffer);
-    let map = source_map::SourceMap::new(buffer, &text, source, doc.source());
+    let map = source_map::SourceMap::new(buffer, &text, source, doc.text());
     if is_plain(&text) {
         // What `implicit_inline` makes of text without markup.
         let len = crate::lines::char_len(&text);
         if !text.is_empty()
             && let Some(id) = doc.new_text(text.into_owned(), span)
         {
-            doc.set_span_deep(id, map.span(doc.source(), 0, len));
+            doc.set_span_deep(id, map.span(doc.text(), 0, len));
             doc.append_child(target.node, id);
         }
         ctx.map_buffer = map.into_buffer();
@@ -219,7 +220,7 @@ impl Inliner<'_> {
             let step = self.dispatch(r, m);
             if !step.inlines.is_empty() {
                 // The construct and its messages get its source span.
-                let span = self.map.span(self.doc.source(), step.before_end, step.next);
+                let span = self.map.span(self.doc.text(), step.before_end, step.next);
                 for &id in step.inlines.iter().chain(&step.messages) {
                     self.doc.set_span_deep(id, span);
                 }
@@ -965,7 +966,7 @@ impl Inliner<'_> {
             match piece {
                 Piece::Text(lo, hi) => self.text_piece(lo, hi, nodes),
                 Piece::Uri(m) => {
-                    let span = self.map.span(self.doc.source(), m.start, m.end);
+                    let span = self.map.span(self.doc.text(), m.start, m.end);
                     if let Some(node) = self.standalone_uri(m) {
                         self.doc.set_span_deep(node, span);
                         nodes.push(node);
@@ -988,7 +989,7 @@ impl Inliner<'_> {
 
     /// Appends the text node of characters `lo..hi` to `nodes`.
     fn text_piece(&mut self, lo: usize, hi: usize, nodes: &mut Vec<NodeId>) {
-        let span = self.map.span(self.doc.source(), lo, hi);
+        let span = self.map.span(self.doc.text(), lo, hi);
         let text = self.sc.text(lo, hi);
         let node = if self.ctx.keep_escapes || !text.contains('\0') {
             self.doc.new_text(text, self.span)

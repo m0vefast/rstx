@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Core reStructuredText parser of [rstx](https://crates.io/crates/rstx).
 //!
@@ -52,7 +53,7 @@ pub use host::{FileError, FileRequest, FileResolver, Host, Xref, XrefRequest, Xr
 pub use names::TargetName;
 pub use options::{Dialect, Limits, ParseOptions, SmartQuotes, SyntaxHighlight, TocBacklinks};
 pub use pending::{Detail, Pending, Transform};
-pub use tree::{Attr, AttrValue, Children, Document, Node, NodeId, NodeKind, Span};
+pub use tree::{Attr, AttrValue, Children, Document, Inserted, Node, NodeId, NodeKind, Span};
 pub use unicode::column_width;
 
 use std::fmt;
@@ -133,6 +134,7 @@ pub fn parse_with(src: &str, opts: &ParseOptions, host: &Host<'_>) -> Result<Doc
     if opts.apply_transforms {
         transforms::apply(&mut doc, opts, host, &mut data);
     }
+    doc.settle_origins();
     Ok(doc)
 }
 

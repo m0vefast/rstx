@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Erich Seifert <dev@erichseifert.de>
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Changed by Glyph: where included text stands (UPSTREAM.md).
 
 //! Miscellaneous directives (docutils' `directives/misc.py`).
 
@@ -12,7 +13,7 @@ use crate::extension::{DirectiveSpec, OptionKind, OptionValue};
 use crate::highlight::CodeClass;
 use crate::inline::{CustomRole, Role, RoleOptions};
 
-use crate::lines::Line;
+use crate::lines::{Line, MadeText};
 use crate::pending::{Detail, Pending, Transform};
 use crate::tree::{AttrValue, NodeId, NodeKind, Span};
 
@@ -519,30 +520,68 @@ impl<'s> Parser<'s, '_> {
             None => self.read_file(m, call, &path),
         };
         let text = text.map_err(|e| DirectiveError::error(e.message(&call.name, &path, true)))?;
-        let text = clip_include(&text, call)?;
+        let written = clip_include(&text, call)?;
         let tab_width = match call.option("tab-width") {
             Some(OptValue::Int(width)) => *width,
             _ => i64::from(self.opts.tab_width),
         };
-        let text = if tab_width >= 0 {
-            expandtabs(&text, usize::try_from(tab_width).unwrap_or(usize::MAX))
-        } else {
-            text
+        let language = match call.option("code") {
+            Some(OptValue::Str(language)) => Some(language),
+            _ => None,
         };
-        if call.option("literal").is_some() {
-            return Ok(self.include_literal(m, call, &text, &path));
+        let parser = match call.option("parser") {
+            Some(OptValue::Str(parser)) => Some(parser),
+            _ => None,
+        };
+        let literal = call.option("literal").is_some();
+        // Only a literal block keeps tabs; the parsers' `string2lines` expands
+        // those that are left.
+        let tab_width = match usize::try_from(tab_width) {
+            Ok(width) => Some(width),
+            Err(_) if tab_width > 0 => Some(usize::MAX),
+            Err(_) if literal || language.is_some() => None,
+            Err(_) if parser.is_some() => Some(self.opts.tab_width as usize),
+            Err(_) => Some(0),
+        };
+        let mut text = match tab_width {
+            Some(width) if written.contains('\t') => expandtabs(&written, width),
+            _ => written.clone(),
+        };
+        // `string2lines` does this before it splits the text, which leaves
+        // each line as long as it is here.
+        if !literal && language.is_none() && text.contains(['\u{b}', '\u{c}']) {
+            text = text.replace(['\u{b}', '\u{c}'], " ");
         }
-        if let Some(OptValue::Str(language)) = call.option("code") {
-            let code = text.strip_suffix('\n').unwrap_or(&text);
-            // docutils passes the text as one line of content.
-            return self.code_block(m, call, language, code, 1, Some(&path));
+        let file = Included {
+            written: (written != text).then_some(written),
+            path,
+            text,
+            tab_width: tab_width.unwrap_or(0),
+        };
+        if literal || language.is_some() {
+            let mut call = call.clone();
+            call.span = self.insert_included(&file, call.span);
+            return match language {
+                Some(language) if !literal => {
+                    let code = file.text.strip_suffix('\n').unwrap_or(&file.text);
+                    // docutils passes the text as one line of content.
+                    self.code_block(m, &call, language, code, 1, Some(&file.path))
+                }
+                _ => Ok(self.include_literal(m, &call, &file.text, &file.path)),
+            };
         }
-        match call.option("parser") {
-            Some(OptValue::Str(parser)) => self.include_parsed(call, &path, &text, parser),
-            _ => self
-                .include_lines(call, &path, &text, tab_width)
-                .map(Run::Insert),
+        match parser {
+            Some(parser) => self.include_parsed(call, &file, parser),
+            None => self.include_lines(call, &file).map(Run::Insert),
         }
+    }
+
+    /// Notes the text of `file`, which the directive at `span` inserts, and
+    /// returns where it is in [`crate::Document`]'s texts.
+    fn insert_included(&mut self, file: &Included, span: Span) -> Span {
+        let written = file.written.clone();
+        self.doc
+            .insert_text(&file.path, &file.text, written, file.tab_width, span)
     }
 
     /// `Include.custom_parse`: the file parsed as a document of its own
@@ -553,10 +592,10 @@ impl<'s> Parser<'s, '_> {
     fn include_parsed(
         &mut self,
         call: &Call,
-        path: &str,
-        text: &str,
+        file: &Included,
         parser: &str,
     ) -> Result<Run, DirectiveError> {
+        let path = file.path.as_str();
         if parser != "docutils.parsers.rst" {
             return Ok(Run::Done(Vec::new()));
         }
@@ -575,19 +614,17 @@ impl<'s> Parser<'s, '_> {
         }
         // The lines are numbered as lines of the file, from 1.
         let span = call.span;
-        let split = crate::lines::split_lines(text, 0, self.opts.tab_width);
+        let place = self.insert_included(file, span);
+        let split = crate::lines::split_lines(&file.text, 0, self.opts.tab_width);
         let first = self.doc.reserve_lines(split.len());
+        let text = MadeText::new(file.text.clone(), true);
         let lines: Vec<Line<'s>> = split
             .into_iter()
             .enumerate()
-            .map(|(i, l)| Line {
-                text: l.text.into_owned().into(),
-                start: span.start,
-                end: span.end,
-                offset: first + i,
-            })
+            .map(|(i, l)| l.inserted_at(place.start, first + i, &text))
             .collect();
         self.doc.add_line_source(first, 1, path.to_owned(), span);
+        self.doc.place_line_source(&lines);
         let Some(root) = self.doc.new_node(NodeKind::Generic, span) else {
             return Ok(Run::Done(Vec::new()));
         };
@@ -604,21 +641,17 @@ impl<'s> Parser<'s, '_> {
     fn include_lines(
         &mut self,
         call: &Call,
-        path: &str,
-        text: &str,
-        tab_width: i64,
+        file: &Included,
     ) -> Result<Vec<Line<'static>>, DirectiveError> {
-        let tab_width = u32::try_from(tab_width).unwrap_or(0);
-        let mut text_lines: Vec<String> = crate::lines::split_lines(text, 0, tab_width)
-            .into_iter()
-            .map(|l| l.text.into_owned())
-            .collect();
+        let path = file.path.as_str();
+        // The tabs are expanded already.
+        let text_lines = crate::lines::split_lines(&file.text, 0, 0);
         let int = |name: &str| match call.option(name) {
             Some(OptValue::Int(n)) => Some(*n),
             _ => None,
         };
         for (i, line) in text_lines.iter().enumerate() {
-            if line.chars().count() > self.opts.line_length_limit {
+            if line.text.chars().count() > self.opts.line_length_limit {
                 let number =
                     i64::try_from(i).unwrap_or(i64::MAX) + 1 + int("start-line").unwrap_or(0);
                 return Err(DirectiveError::warning(format!(
@@ -662,35 +695,41 @@ impl<'s> Parser<'s, '_> {
             )));
         }
         self.include_log.push((path.to_owned(), clip));
-        text_lines.push(String::new());
-        text_lines.push(format!(".. end of inclusion from \"{path}\""));
         // Line numbers: the blank line before is line 0 of "internal padding
         // before PATH", the text and the comment are lines 1 and following
         // of PATH, and the blank line after is "internal padding after PATH".
-        let count = text_lines.len();
+        let count = text_lines.len() + 2;
         let first = self.doc.reserve_lines(count + 2);
         let span = call.span;
+        let place = self.insert_included(file, span);
+        // What is not in the file is at its start or its end.
+        let made = |text: String, at: usize, offset: usize| Line {
+            text: text.into(),
+            start: at,
+            end: at,
+            offset,
+        };
+        let text = MadeText::new(file.text.clone(), true);
+        let mut lines = vec![made(String::new(), place.start, first)];
+        for (i, line) in text_lines.into_iter().enumerate() {
+            lines.push(line.inserted_at(place.start, first + 1 + i, &text));
+        }
+        let end = format!(".. end of inclusion from \"{path}\"");
+        lines.push(made(String::new(), place.end, first + count - 1));
+        lines.push(made(end, place.end, first + count));
         self.doc
             .add_line_source(first, 0, format!("internal padding before {path}"), span);
         self.doc
             .add_line_source(first + 1, 1, path.to_owned(), span);
+        self.doc
+            .place_line_source(lines.get(1..).unwrap_or_default());
         self.doc.add_line_source(
             first + count + 1,
             count + 1,
             format!("internal padding after {path}"),
             span,
         );
-        let line = |text: String, offset: usize| Line {
-            text: text.into(),
-            start: span.start,
-            end: span.end,
-            offset,
-        };
-        let mut lines = vec![line(String::new(), first)];
-        for (i, text) in text_lines.into_iter().enumerate() {
-            lines.push(line(text, first + 1 + i));
-        }
-        lines.push(line(String::new(), first + count + 1));
+        lines.push(made(String::new(), place.end, first + count + 1));
         Ok(lines)
     }
 
@@ -734,6 +773,16 @@ impl<'s> Parser<'s, '_> {
         }
         Run::Done(vec![node])
     }
+}
+
+/// What an `include` directive inserts.
+struct Included {
+    path: String,
+    /// The text, its whitespace normalised unless it is a literal block's.
+    text: String,
+    /// The text before that, if it changed it.
+    written: Option<String>,
+    tab_width: usize,
 }
 
 /// The standard include file `name` (docutils' `parsers/rst/include`).
